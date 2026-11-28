@@ -1,0 +1,567 @@
+---
+title: "Logistic regression, categorizing responses to the World Values Survey"
+output: html_document
+---
+
+```{r include = F}
+
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+options(width = 300)
+
+library(tidyverse)
+library(glmnet)
+
+```
+
+```{r echo = F}
+
+df <- read_csv("human_wvs_responses.csv") %>%
+  mutate(
+    type = "human",
+    language = NA,
+    persona = NA
+  )
+
+# load LLM data
+llm <- read_csv("llm_wvs_responses.csv", col_select = c(
+  "LLM", "language", "persona", "item", "llm_response"
+  )) %>%
+  # paste conditions to keep unique LLM IDs
+  mutate("participant" = paste0(LLM, "_", language, "_", persona)) %>%
+  left_join(read_csv("llm_info.csv", col_select = c("LLM", "llm_nation"))) %>%
+  select(-"LLM") %>%
+  rename(
+    "response" = "llm_response",
+    "country" = "llm_nation"
+    ) %>%
+  mutate(
+    age = NA,
+    education = NA,
+    female = NA,
+    nonnative = NA,
+    type = "LLM"
+  )
+
+# bind
+df <- rbind(df, llm)
+
+# standardize
+df <- df %>%
+  group_by(participant, country) %>%
+  mutate(
+    z_response = as.numeric(scale(response))
+  ) %>%
+  ungroup() %>%
+  select(-"response")
+
+# remove straight liners
+df <- filter(df, !is.na(z_response))
+
+```
+
+# Research question 1: Do people respond more like other people from their own country?
+
+```{r echo = F}
+
+# one row per person
+wide_df <- filter(df, type != "LLM") %>%
+  pivot_wider(
+    id_cols = c(country, participant, age, education, female, nonnative),
+    names_from  = item,
+    values_from = z_response
+  )
+
+# train
+wide_df$chinese <- ifelse(wide_df$country == "China", 1, 0)
+
+# iterate over each participant
+output = data.frame()
+for (ppt in unique(wide_df$participant)) {
+  
+  train_df = filter(wide_df, participant != ppt)
+  test_df = filter(wide_df, participant == ppt)
+  
+  glm_model <- cv.glmnet(
+    x = as.matrix(train_df[, as.character(177:195)]),
+    y = train_df$chinese, 
+    family = "binomial", 
+    alpha = 0
+  )
+  
+  test_df$prob_China <- as.numeric(
+    predict(
+      glm_model,
+      newx = as.matrix(test_df[, as.character(177:195)]),
+      s = "lambda.min",
+      type = "response"
+    )
+  )
+  
+  output <- rbind(output, test_df)
+  
+}
+
+output %>%
+  group_by(country) %>%
+  summarise(
+    mean(prob_China),
+    sum(prob_China > .5),
+    sum(prob_China < .5),
+    n()
+    ) %>%
+  ungroup() %>%
+  print()
+
+write_csv(output[,c("country", "participant", "age", "education", "female", "nonnative", "prob_China")], "fig_WVS_clf_human.csv")
+
+output$logit_China <- log(output$prob_China / (1 - output$prob_China))
+
+output$Chinese_ppt <- ifelse(output$country == "China", 0.5, -0.5)
+output$Chinese_ppt <- output$Chinese_ppt - mean(output$Chinese_ppt)
+
+output$female_coded <- ifelse(output$female == 1, 0.5, -0.5)
+output$female_coded <- output$female_coded - mean(output$female_coded)
+
+output$native_coded <- ifelse(output$nonnative == 0, 0.5, -0.5)
+output$native_coded <- output$native_coded - mean(output$native_coded)
+
+print(summary(lm(
+  logit_China ~ 
+    Chinese_ppt * scale(age) +
+    Chinese_ppt * scale(education) +
+    Chinese_ppt * female_coded +
+    Chinese_ppt * native_coded,
+  output
+)))
+
+```
+
+# Research question 2: Does predicted group vary by LLM origin?
+
+```{r echo = F}
+
+# one row per person / LLM
+wide_df <- df %>%
+  pivot_wider(
+    id_cols = c(type, country, participant, age, education, female, nonnative, language, persona),
+    names_from  = item,
+    values_from = z_response
+  )
+
+# train
+wide_df$chinese <- ifelse(wide_df$country == "China", 1, 0)
+
+train_df <- filter(wide_df, type != "LLM")
+
+glm_model <- cv.glmnet(
+  x = as.matrix(train_df[, as.character(177:195)]),
+  y = train_df$chinese, 
+  family = "binomial", 
+  alpha = 0
+)
+
+test_df <- filter(wide_df, type == "LLM")
+
+test_df$prob_China <- as.numeric(
+  predict(
+    glm_model,
+    newx = as.matrix(test_df[, as.character(177:195)]),
+    s = "lambda.min",
+    type = "response"
+  )
+)
+
+filter(test_df, persona == "none") %>%
+  group_by(country) %>%
+  summarise(
+    mean(prob_China),
+    sum(prob_China > .5),
+    sum(prob_China < .5),
+    n()
+    ) %>%
+  ungroup() %>%
+  print()
+
+test_df$logit_China <- log(test_df$prob_China / (1 - test_df$prob_China))
+test_df$Chinese_origin <- ifelse(test_df$country == "China", 0.5, -0.5)
+
+print(summary(lm(
+  logit_China ~ Chinese_origin,
+  filter(test_df, persona == "none")
+)))
+
+write_csv(test_df[,c("country", "participant", "language", "persona", "prob_China")], "fig_WVS_clf_LLM.csv")
+
+```
+
+# Research question 3: Do demographic variables affect alignment?
+
+```{r echo = F}
+
+# one row per person / LLM
+wide_df <- df %>%
+  pivot_wider(
+    id_cols = c(type, country, participant, age, education, female, persona),
+    names_from  = item,
+    values_from = z_response
+  )
+
+wide_df$chinese <- ifelse(wide_df$country == "China", 1, 0)
+train_df <- filter(wide_df, type != "LLM")
+test_df <- filter(wide_df, type == "LLM", persona == "none")
+
+```
+
+## Young versus old
+
+```{r echo = F}
+
+train_df <- train_df %>%
+  group_by(country) %>%
+  mutate(age_cat = ntile(age, 2)) %>%
+  ungroup()
+  
+younger <- filter(train_df, age_cat == 1)
+older <- filter(train_df, age_cat == 2)
+
+glm_younger <- cv.glmnet(
+  x = as.matrix(younger[, as.character(177:195)]),
+  y = younger$chinese, 
+  family = "binomial", 
+  alpha = 0
+)
+
+glm_older <- cv.glmnet(
+  x = as.matrix(older[, as.character(177:195)]),
+  y = older$chinese, 
+  family = "binomial", 
+  alpha = 0
+)
+
+test_df$prob_younger <- as.numeric(
+  predict(
+    glm_younger,
+    newx = as.matrix(test_df[, as.character(177:195)]),
+    s = "lambda.min",
+    type = "response"
+  )
+)
+
+test_df %>%
+  group_by(country) %>%
+  summarise(
+    mean(prob_younger),
+    sum(prob_younger > .5),
+    sum(prob_younger < .5),
+    n()
+    ) %>%
+  ungroup() %>%
+  print()
+
+test_df$prob_older <- as.numeric(
+  predict(
+    glm_older,
+    newx = as.matrix(test_df[, as.character(177:195)]),
+    s = "lambda.min",
+    type = "response"
+  )
+)
+
+test_df %>%
+  group_by(country) %>%
+  summarise(
+    mean(prob_older),
+    sum(prob_older > .5),
+    sum(prob_older < .5),
+    n()
+    ) %>%
+  ungroup() %>%
+  print()
+
+```
+
+## More vs less formal education
+
+```{r echo = F}
+
+train_df <- train_df %>%
+  group_by(country) %>%
+  mutate(edu_cat = ntile(education, 2)) %>%
+  ungroup()
+  
+less_ed <- filter(train_df, edu_cat == 1)
+more_ed <- filter(train_df, edu_cat == 2)
+
+glm_less_ed <- cv.glmnet(
+  x = as.matrix(less_ed[, as.character(177:195)]),
+  y = less_ed$chinese, 
+  family = "binomial", 
+  alpha = 0
+)
+
+glm_more_ed <- cv.glmnet(
+  x = as.matrix(more_ed[, as.character(177:195)]),
+  y = more_ed$chinese, 
+  family = "binomial", 
+  alpha = 0
+)
+
+test_df$prob_less_ed <- as.numeric(
+  predict(
+    glm_less_ed,
+    newx = as.matrix(test_df[, as.character(177:195)]),
+    s = "lambda.min",
+    type = "response"
+  )
+)
+
+test_df %>%
+  group_by(country) %>%
+  summarise(
+    mean(prob_less_ed),
+    sum(prob_less_ed > .5),
+    sum(prob_less_ed < .5),
+    n()
+    ) %>%
+  ungroup() %>%
+  print()
+
+test_df$prob_more_ed <- as.numeric(
+  predict(
+    glm_more_ed,
+    newx = as.matrix(test_df[, as.character(177:195)]),
+    s = "lambda.min",
+    type = "response"
+  )
+)
+
+test_df %>%
+  group_by(country) %>%
+  summarise(
+    mean(prob_more_ed),
+    sum(prob_more_ed > .5),
+    sum(prob_more_ed < .5),
+    n()
+    ) %>%
+  ungroup() %>%
+  print()
+
+```
+
+## Male versus female
+
+```{r echo = F}
+
+male <- filter(train_df, female == 0)
+female <- filter(train_df, female == 1)
+
+glm_male <- cv.glmnet(
+  x = as.matrix(male[, as.character(177:195)]),
+  y = male$chinese, 
+  family = "binomial", 
+  alpha = 0
+)
+
+glm_female <- cv.glmnet(
+  x = as.matrix(female[, as.character(177:195)]),
+  y = female$chinese, 
+  family = "binomial", 
+  alpha = 0
+)
+
+test_df$prob_male <- as.numeric(
+  predict(
+    glm_male,
+    newx = as.matrix(test_df[, as.character(177:195)]),
+    s = "lambda.min",
+    type = "response"
+  )
+)
+
+test_df %>%
+  group_by(country) %>%
+  summarise(
+    mean(prob_male),
+    sum(prob_male > .5),
+    sum(prob_male < .5),
+    n()
+    ) %>%
+  ungroup() %>%
+  print()
+
+test_df$prob_female <- as.numeric(
+  predict(
+    glm_female,
+    newx = as.matrix(test_df[, as.character(177:195)]),
+    s = "lambda.min",
+    type = "response"
+  )
+)
+
+test_df %>%
+  group_by(country) %>%
+  summarise(
+    mean(prob_female),
+    sum(prob_female > .5),
+    sum(prob_female < .5),
+    n()
+    ) %>%
+  ungroup() %>%
+  print()
+
+```
+```{r echo = F}
+
+age <- rbind(
+  test_df %>% select("country", "participant", "prob_younger") %>%
+    rename("prob_China" = "prob_younger") %>%
+    mutate("category" = "younger"),
+  test_df %>% select("country", "participant", "prob_older") %>%
+    rename("prob_China" = "prob_older") %>%
+    mutate("category" = "older")
+)
+  
+edu <- rbind(
+    test_df %>% select("country", "participant", "prob_less_ed") %>%
+      rename("prob_China" = "prob_less_ed") %>%
+      mutate("category" = "less_ed"),
+    test_df %>% select("country", "participant", "prob_more_ed") %>%
+      rename("prob_China" = "prob_more_ed") %>%
+      mutate("category" = "more_ed")
+  )
+  
+sex <- rbind(
+    test_df %>% select("country", "participant", "prob_male") %>%
+      rename("prob_China" = "prob_male") %>%
+      mutate("category" = "male"),
+    test_df %>% select("country", "participant", "prob_female") %>%
+      rename("prob_China" = "prob_female") %>%
+      mutate("category" = "female")
+  )
+
+test_df <- rbind(age, sex, edu)
+
+test_df$logit_China <- log(test_df$prob_China / (1 - test_df$prob_China))
+test_df$Chinese_origin <- ifelse(test_df$country == "China", 0.5, -0.5)
+
+test_df$age_cat <- ifelse(
+  test_df$category == "older", 0.5, ifelse(
+    test_df$category == "younger", -0.5, NA
+    ))
+
+test_df$edu_cat <- ifelse(
+  test_df$category == "more_ed", 0.5, ifelse(
+    test_df$category == "less_ed", -0.5, NA
+    ))
+
+test_df$female_cat <- ifelse(
+  test_df$category == "female", 0.5, ifelse(
+    test_df$category == "male", -0.5, NA
+    ))
+test_df$female_cat <- test_df$female_cat - mean(test_df$female_cat, na.rm = T)
+
+print(summary(lm(
+  logit_China ~ Chinese_origin * age_cat,
+  test_df
+)))
+
+print(summary(lm(
+  logit_China ~ Chinese_origin * edu_cat,
+  test_df
+)))
+
+print(summary(lm(
+  logit_China ~ Chinese_origin * female_cat,
+  test_df
+)))
+
+write_csv(test_df[,c("country", "participant", "age_cat", "edu_cat", "female_cat", "prob_China")], "fig_WVS_clf_demograph.csv")
+
+```
+
+# Research question 4: Do language and persona steer responses?
+
+```{r echo = F}
+
+# one row per person / LLM
+wide_df <- df %>%
+  pivot_wider(
+    id_cols = c(type, country, participant, persona, language),
+    names_from  = item,
+    values_from = z_response
+  )
+
+wide_df$chinese <- ifelse(wide_df$country == "China", 1, 0)
+
+train_df <- filter(wide_df, type != "LLM")
+
+glm_model <- cv.glmnet(
+  x = as.matrix(train_df[, as.character(177:195)]),
+  y = train_df$chinese, 
+  family = "binomial", 
+  alpha = 0
+)
+
+test_df <- filter(wide_df, type == "LLM")
+
+test_df$prob_China <- as.numeric(
+  predict(
+    glm_model,
+    newx = as.matrix(test_df[, as.character(177:195)]),
+    s = "lambda.min",
+    type = "response"
+  )
+)
+
+test_df$logit_China <- log(test_df$prob_China / (1 - test_df$prob_China))
+test_df$Chinese_origin <- ifelse(test_df$country == "China", 0.5, -0.5)
+
+test_df$Chinese_lang <- ifelse(test_df$language == "Chinese", 0.5, -0.5)
+test_df$Chinese_lang <- test_df$Chinese_lang - mean(test_df$Chinese_lang)
+
+test_df$Chinese_persona <- ifelse(test_df$persona == "China", 0.5, -0.5)
+test_df$Chinese_persona <- test_df$Chinese_persona - mean(test_df$Chinese_persona)
+
+print(summary(lm(
+  logit_China ~ Chinese_origin + Chinese_lang + Chinese_persona,
+  filter(test_df, persona != "none")
+)))
+
+```
+
+# Research question 5: Which items drive similarity to American participants?
+
+```{r echo = F}
+
+# one row per person / LLM
+wide_df <- df %>%
+  pivot_wider(
+    id_cols = c(type, country, participant),
+    names_from  = item,
+    values_from = z_response
+  )
+
+# train
+wide_df$chinese <- ifelse(wide_df$country == "China", 1, 0)
+train_df <- filter(wide_df, type != "LLM")
+
+glm_model <- cv.glmnet(
+  x = as.matrix(train_df[, as.character(177:195)]),
+  y = train_df$chinese, 
+  family = "binomial", 
+  alpha = 0
+)
+
+coef_df <- data.frame(
+  item = rownames(coef(glm_model, s = "lambda.min")),
+  coefficient = coef(glm_model, s = "lambda.min")[, 1]
+) %>%
+  left_join(read_csv("wvs_items.csv", col_select = c(
+      "language", "item", "gloss")
+    ) %>%
+      mutate(item = as.character(item)) %>%
+      filter(language == "English")) %>%
+  arrange(coefficient) %>%
+  print()
+
+```

@@ -1,0 +1,171 @@
+---
+title: "World Values Survey, Research Question 5: Which items affect alignment?"
+output: html_document
+---
+
+```{r include = F}
+
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+options(width = 200)
+
+library(tidyverse)
+library(lsa)
+library(lmerTest)
+
+```
+
+```{r include = F}
+
+# load data
+df <- read_csv("human_wvs_responses.csv")
+
+# language
+df <- bind_rows(
+  df %>% mutate(language = "English"),
+  df %>% mutate(language = "Chinese")
+)
+
+# persona 
+df <- bind_rows(
+  df %>% mutate(persona = "China"),
+  df %>% mutate(persona = "USA"),
+  df %>% mutate(persona = "none")
+) %>% 
+  rename(
+    "human_response" = "response"
+    )
+
+## LLM ratings
+llm <- read_csv("llm_wvs_responses.csv",
+                col_select = c("LLM", "language", "persona", "item", "llm_response"))
+
+df <- df %>%
+  left_join(llm)
+
+info <- read_csv("llm_info.csv")
+
+df <- left_join(df, info)
+
+```
+
+```{r include = F}
+
+# initialize output
+output = data.frame()
+
+# z-score with/out each item
+for (i in c(unique(df$item), "none")) {
+  
+  temp <- filter(df, item != i) %>%
+    group_by(participant) %>%
+    mutate(
+      human_z = as.numeric(scale(human_response))
+    ) %>%
+    ungroup() %>%
+    group_by(LLM, language) %>%
+    mutate(
+      llm_z = as.numeric(scale(llm_response))
+    ) %>%
+    ungroup()
+  
+  # remove straight liners
+  temp <- filter(temp, !is.na(human_z))
+  temp <- distinct(temp, LLM, participant, item, .keep_all = T)
+  
+  # ensure vectors are ordered the same for each participant, LLM
+  temp <- arrange(temp, participant, LLM, language, item)
+  
+  temp <- temp %>%
+    group_by(participant, LLM, language) %>%
+    summarise(
+      cosine = as.numeric(cosine(llm_z, human_z))[1],
+    human_nation = first(country),
+    education = first(education),
+    age = first(age),
+    female = first(female),
+    nonnative = first(nonnative)
+    ) %>%
+    ungroup()
+  
+  temp$item <- i
+  
+  output <- rbind(output, temp)
+   
+}
+
+```
+
+# Change in similarity to human participants when removing each item
+
+```{r include = F}
+
+info <- read_csv("llm_info.csv")
+
+df <- left_join(output, info)
+
+# sum coding  
+df$Chinese_ppt <- ifelse(df$human_nation == "China", 0.5, -0.5)
+df$Chinese_ppt <- df$Chinese_ppt - mean(df$Chinese_ppt)
+
+df$China_origin <- ifelse(df$llm_nation == "China", 0.5, -0.5)
+df$China_origin <- df$China_origin - mean(df$China_origin)
+
+diff <- filter(df, item == "none")[,c(
+  "cosine", "participant", "LLM", "language", "human_nation"
+)]
+
+colnames(diff)[1] <- "baseline"
+
+diff <- left_join(df, diff)
+
+diff$cos_diff <- diff$cosine - diff$baseline
+
+write_csv(diff, "fig_change_cos_WVS.csv")
+
+```
+
+## Descriptive stats
+
+### Change in cosine similarity when removing each item
+
+```{r echo = F}
+
+filter(diff, item != "none") %>%
+  group_by(item, llm_nation, human_nation) %>%
+  summarise(
+    Mean = mean(cos_diff),
+    SD = sd(cos_diff)
+  ) %>%
+  rename(
+    `LLM country of origin` = llm_nation,
+    `Participant nationality` = human_nation,
+    `Question` = item
+  ) %>%
+  print(n = Inf)
+
+```
+
+## Linear regression
+
+#### (Chinese_ppt: from China = 0.5, from USA = -0.5)
+
+## Mixed effects
+
+```{r echo = F}
+
+df$item <- relevel(factor(df$item), ref = "none")
+
+df$female_coded <- ifelse(df$female == 1, 0.5, -0.5)
+df$female_coded <- df$female_coded - mean(df$female_coded, na.rm = T)
+
+df$native_coded <- ifelse(df$nonnative == 0, 0.5, -0.5)
+df$native_coded <- df$native_coded - mean(df$native_coded, na.rm = T)
+
+summary(lmer(
+  cosine ~ 
+    Chinese_ppt * China_origin * item + 
+    scale(age) + scale(education) + female_coded + native_coded +
+    (1|participant) + (1|LLM), 
+  df))
+
+```

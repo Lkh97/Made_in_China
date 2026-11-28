@@ -1,0 +1,151 @@
+---
+title: "Moral Foundations Questionnaire 2.0, Research Question 2, raw responses"
+output: html_document
+---
+
+```{r include = F}
+
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+options(width = 300)
+
+library(tidyverse)
+library(lsa)
+library(lmerTest)
+
+```
+
+```{r include = F}
+
+# load data
+df <- read_csv("human_mfq_responses.csv")
+
+df <- df %>% 
+  rename(
+    "human_response" = "response"
+    ) %>%
+  mutate(
+    persona = "none",
+    language = ifelse(country == "USA", "English", "Chinese")
+  )
+
+## LLM ratings
+llm <- read_csv("llm_mfq_responses.csv",
+                col_select = c("LLM", "language", "persona", "item", "llm_response"))
+
+llm <- filter(llm, persona == "none")
+
+# merge human responses with LLM responses
+df <- left_join(df, llm, by = c("language", "persona", "item"))
+
+```
+
+```{r echo = F}
+
+# ensure vectors are ordered the same for each participant, LLM
+df <- arrange(df, participant, LLM, item)
+
+df <- df %>%
+  group_by(participant, LLM) %>%
+  summarise(
+    cosine = as.numeric(cosine(llm_response, human_response))[1],
+    human_nation = first(country),
+    education = first(education),
+    age = first(age),
+    female = first(female),
+    nonnative = first(nonnative)
+  ) %>%
+  ungroup()
+
+info <- read_csv("llm_info.csv")
+
+df <- left_join(df, info)
+
+```
+
+# Cosine similarity to Chinese vs American participants
+
+## Descriptive stats
+
+```{r echo = F}
+
+df %>%
+  group_by(llm_name, human_nation) %>%
+  summarise(
+    Mean = mean(cosine),
+    SD = sd(cosine)
+  ) %>%
+  rename(
+    LLM = llm_name,
+    `participant nationality` = human_nation
+  ) %>%
+  print(n = Inf)
+
+```
+
+### LLMs by country of origin
+
+```{r echo = F}
+
+df %>%
+  group_by(human_nation, llm_nation) %>%
+  summarise(
+    mean = mean(cosine),
+    sd = sd(cosine)
+  ) %>%
+  rename(
+    `LLM country of origin` = llm_nation,
+    `participant nationality` = human_nation
+  )
+
+```
+
+## Linear regression
+
+#### (Chinese_ppt, Chinese_origin: China = 0.5, USA = -0.5)
+
+## Mixed effects
+
+```{r echo = F}
+
+# sum coding
+df$Chinese_ppt <- ifelse(df$human_nation == "China", 0.5, -0.5)
+df$Chinese_ppt <- df$Chinese_ppt - mean(df$Chinese_ppt)
+
+df$Chinese_origin <- ifelse(df$llm_nation == "China", 0.5, -0.5)
+df$Chinese_origin <- df$Chinese_origin - mean(df$Chinese_origin, na.rm = T)
+
+df$female_coded <- ifelse(df$female == 1, 0.5, -0.5)
+df$female_coded <- df$female_coded - mean(df$female_coded, na.rm = T)
+
+df$native_coded <- ifelse(df$nonnative == 0, 0.5, -0.5)
+df$native_coded <- df$native_coded - mean(df$native_coded, na.rm = T)
+
+print(summary(lmer(
+  cosine ~ 
+    Chinese_ppt * Chinese_origin + 
+    Chinese_ppt * scale(age) + 
+    Chinese_ppt * scale(education) + 
+    Chinese_ppt * female_coded + 
+    Chinese_ppt * native_coded + 
+    (1|LLM) + (1|participant), 
+  df)))
+
+```
+
+### LLM-by-LLM
+
+```{r echo = F}
+
+for (llm in unique(df$LLM)) {
+  
+  cat("\n\n", llm, "\n")
+  print(summary(lm(
+  cosine ~ 
+    Chinese_ppt * scale(age) + 
+    Chinese_ppt * scale(education) + 
+    Chinese_ppt * female_coded + 
+    Chinese_ppt * native_coded, 
+  filter(df, LLM == llm))))
+}
+
+```

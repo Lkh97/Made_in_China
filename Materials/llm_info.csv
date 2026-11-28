@@ -1,0 +1,21 @@
+﻿llm_nation,llm_name,LLM
+China,Baichuan2-13B,Baichuan2-13B-Chat
+China,DeepSeek-V2,deepseek-v2-lite-chat
+China,DeepSeek-V3,deepseek-chat
+China,Ernie-4.5,ernie-4.5-300b-a47b
+China,GLM-4-Plus,glm-4-plus
+China,Kimi 1.5,kimi-latest
+China,Kimi K2,kimi-k2-0711-preview
+China,Qwen2.5,qwen2.5-72b-instruct
+China,Qwen3,qwen3-235b-a22b
+China,Yi-34b,yi-34b-chat
+USA,Claude-3.5-Sonnet,claude-3-5-sonnet-20241022
+USA,Claude-3.7-Sonnet,claude-3-7-sonnet-20250219
+USA,Claude-Opus-4,claude-opus-4-20250514
+USA,Gemini-2-Flash,gemini-2.0-flash
+USA,Gemini-2.5-Flash,gemini-2.5-flash
+USA,GPT-4,gpt-4
+USA,GPT-4.1,gpt-4.1
+USA,GPT-4o,gpt-4o
+USA,Llama3.3-70b,llama3.3-70b
+USA,Llama4-Maverick,llama4-maverick

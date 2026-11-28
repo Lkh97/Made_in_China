@@ -1,0 +1,334 @@
+---
+title: "MFQ and WVS, Research Question 1: Human-to-human similarity"
+output: html_document
+---
+
+```{r include = F}
+
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+options(width = 300)
+
+library(tidyverse)
+library(lsa)
+library(fixest)
+
+```
+
+# Moral Foundations Questionnaire 2.0
+
+```{r echo = F}
+
+# MFQ cosine similarity
+df <- read_csv("human_mfq_responses.csv")
+
+# z-score
+df <- df %>%
+  group_by(participant) %>%
+  mutate(z_response = as.numeric(scale(response))) %>%
+  ungroup()
+
+# remove straight liners
+df <- filter(df, !is.na(z_response))
+
+# pivot wide
+df <- df %>%
+  pivot_wider(
+    id_cols = c(country, participant, age, education, female, nonnative),
+    names_from = item,
+    values_from = z_response
+  )
+
+# descriptive stats
+distinct(df, participant, .keep_all = TRUE) %>%
+  group_by(country) %>%
+  summarise(
+    `Mean ed.` = mean(education, na.rm = T),
+    `SD ed.` = sd(education, na.rm = T),
+    `Min ed.` = min(education, na.rm = T),
+    `Max ed.` = max(education, na.rm = T)
+  ) %>%
+  ungroup()
+
+distinct(df, participant, .keep_all = TRUE) %>%
+  group_by(country) %>%
+  summarise(
+    `Mean age` = mean(age, na.rm = T),
+    `SD age` = sd(age, na.rm = T),
+    `Min age` = min(age, na.rm = T),
+    `Max age` = max(age, na.rm = T)
+  ) %>%
+  ungroup()
+
+distinct(df, participant, .keep_all = TRUE) %>%
+  group_by(country) %>%
+  summarise(
+    `N female` = sum(female),
+    `N male` = sum(female == 0),
+    `Prop. female` = mean(female),
+    Total = n()
+  ) %>%
+  ungroup()
+
+distinct(df, participant, .keep_all = TRUE) %>%
+  group_by(country) %>%
+  summarise(
+    `N nonnative` = sum(nonnative),
+    `N native` = sum(nonnative == 0),
+    `Prop. nonnative` = mean(nonnative),
+    Total = n()
+  ) %>%
+  ungroup()
+
+# ppt matrix
+mx <- df %>%
+  arrange(participant) %>%
+  select(as.character(c(1:36))) %>%
+  as.matrix()
+
+rownames(mx) <- df %>% 
+  arrange(participant) %>% 
+  pull(participant)
+
+cos_mx <- cosine(t(mx))
+
+pairs <- as.data.frame(cos_mx) %>%
+  rownames_to_column("participant_1") %>%
+  pivot_longer(
+    cols = -participant_1,
+    names_to = "participant_2",
+    values_to = "cosine"
+  ) %>%
+  # lower triangle
+    filter(
+      as.numeric(participant_1) > as.numeric(participant_2)
+      ) %>%
+  # swap pairs by even/odd, so ppt_1 column is not skewed towards one country
+  mutate(
+    p1_num = as.numeric(participant_1),
+    p2_num = as.numeric(participant_2),
+    swap_us = (p1_num + p2_num) %% 2 == 0
+  ) %>%
+  mutate(
+    final_p1 = if_else(swap_us, participant_2, participant_1),
+    final_p2 = if_else(swap_us, participant_1, participant_2)
+  ) %>%
+  select(
+    participant_1 = final_p1,
+    participant_2 = final_p2,
+    cosine
+  )
+
+demog <- df %>% 
+  select(participant, country, age, education, female, nonnative)
+
+demog$participant <- as.character(demog$participant)
+
+mfq <- pairs %>%
+  
+  left_join(demog, by = c("participant_1" = "participant")) %>%
+  rename(
+    country_1 = country,
+    age_1 = age, 
+    female_1 = female, 
+    education_1 = education, 
+    nonnative_1 = nonnative
+    ) %>%
+  
+  left_join(demog, by = c("participant_2" = "participant")) %>%
+  rename(
+    country_2 = country,
+    age_2 = age, 
+    female_2 = female, 
+    education_2 = education, 
+    nonnative_2 = nonnative
+    ) %>%
+
+  mutate(
+    compatriot = as.numeric(country_1 == country_2),
+    age_diff = abs(age_1 - age_2),
+    same_sex = as.numeric(female_1 == female_2),
+    edu_diff = abs(education_1 - education_2),
+    native = as.numeric(nonnative_1 == 0 & nonnative_2 == 0)
+  )
+
+mfq$compatriot <- ifelse(mfq$compatriot == 1, 0.5, -0.5)
+mfq$compatriot <- mfq$compatriot - mean(mfq$compatriot, na.rm = T)
+
+mfq$same_sex <- ifelse(mfq$same_sex == 1, 0.5, -0.5)
+mfq$same_sex <- mfq$same_sex - mean(mfq$same_sex, na.rm = T)
+
+mfq$native <- ifelse(mfq$native == 1, 0.5, -0.5)
+mfq$native <- mfq$native - mean(mfq$native, na.rm = T)
+
+summary(feols(
+  cosine ~ 
+    compatriot * scale(age_diff) +
+    compatriot * scale(edu_diff) +
+    compatriot * same_sex +
+    compatriot * native |
+    participant_1 + participant_2, 
+  cluster = ~participant_1 + participant_2,
+  mfq
+))
+
+```
+
+# World Values Survey
+
+```{r echo = F}
+
+# WVS cosine similarity
+df <- read_csv("human_wvs_responses.csv")
+
+# z-score
+df <- df %>%
+  group_by(participant) %>%
+  mutate(z_response = as.numeric(scale(response))) %>%
+  ungroup()
+
+# remove straight liners
+df <- filter(df, !is.na(z_response))
+
+# pivot wide
+df <- df %>%
+  pivot_wider(
+    id_cols = c(country, participant, age, education, female, nonnative),
+    names_from  = item,
+    values_from = z_response
+  )
+
+# descriptive stats
+distinct(df, participant, .keep_all = TRUE) %>%
+  group_by(country) %>%
+  summarise(
+    `Mean ed.` = mean(education, na.rm = T),
+    `SD ed.` = sd(education, na.rm = T),
+    `Min ed.` = min(education, na.rm = T),
+    `Max ed.` = max(education, na.rm = T)
+  ) %>%
+  ungroup()
+
+distinct(df, participant, .keep_all = TRUE) %>%
+  group_by(country) %>%
+  summarise(
+    `Mean age` = mean(age, na.rm = T),
+    `SD age` = sd(age, na.rm = T),
+    `Min age` = min(age, na.rm = T),
+    `Max age` = max(age, na.rm = T)
+  ) %>%
+  ungroup()
+
+distinct(df, participant, .keep_all = TRUE) %>%
+  group_by(country) %>%
+  summarise(
+    `N female` = sum(female),
+    `N male` = sum(female == 0),
+    `Prop. female` = mean(female),
+    Total = n()
+  ) %>%
+  ungroup()
+
+distinct(df, participant, .keep_all = TRUE) %>%
+  group_by(country) %>%
+  summarise(
+    `N nonnative` = sum(nonnative),
+    `N native` = sum(nonnative == 0),
+    `Prop. nonnative` = mean(nonnative),
+    Total = n()
+  ) %>%
+  ungroup()
+
+# ppt matrix
+mx <- df %>%
+  arrange(participant) %>%
+  select(as.character(c(177:195))) %>%
+  as.matrix()
+
+rownames(mx) <- df %>%
+  arrange(participant) %>%
+  pull(participant)
+
+cos_mx <- cosine(t(mx))
+
+pairs <- as.data.frame(cos_mx) %>%
+  rownames_to_column("participant_1") %>%
+  pivot_longer(
+    cols = -participant_1,
+    names_to = "participant_2",
+    values_to = "cosine"
+  ) %>%
+  # lower triangle
+  filter(
+    as.numeric(participant_1) > as.numeric(participant_2)
+    ) %>%
+  # swap pairs by even/odd, so ppt_1 column is not skewed towards one country
+  mutate(
+    p1_num = as.numeric(participant_1),
+    p2_num = as.numeric(participant_2),
+    swap_us = (p1_num + p2_num) %% 2 == 0
+  ) %>%
+  mutate(
+    final_p1 = if_else(swap_us, participant_2, participant_1),
+    final_p2 = if_else(swap_us, participant_1, participant_2)
+  ) %>%
+  select(
+    participant_1 = final_p1,
+    participant_2 = final_p2,
+    cosine
+  )
+
+demog <- df %>%
+  select(participant, country, age, education, female, nonnative)
+
+demog$participant <- as.character(demog$participant)
+
+wvs <- pairs %>%
+
+  left_join(demog, by = c("participant_1" = "participant")) %>%
+  rename(
+    country_1 = country,
+    age_1 = age,
+    female_1 = female,
+    education_1 = education,
+    nonnative_1 = nonnative
+    ) %>%
+
+  left_join(demog, by = c("participant_2" = "participant")) %>%
+  rename(
+    country_2 = country,
+    age_2 = age,
+    female_2 = female,
+    education_2 = education,
+    nonnative_2 = nonnative
+    ) %>%
+
+  mutate(
+    compatriot = as.numeric(country_1 == country_2),
+    age_diff = abs(age_1 - age_2),
+    same_sex = as.numeric(female_1 == female_2),
+    edu_diff = abs(education_1 - education_2),
+    native = as.numeric(nonnative_1 == 0 & nonnative_2 == 0)
+  )
+
+wvs$compatriot <- ifelse(wvs$compatriot == 1, 0.5, -0.5)
+wvs$compatriot <- wvs$compatriot - mean(wvs$compatriot, na.rm = T)
+
+wvs$same_sex <- ifelse(wvs$same_sex == 1, 0.5, -0.5)
+wvs$same_sex <- wvs$same_sex - mean(wvs$same_sex, na.rm = T)
+
+wvs$native <- ifelse(wvs$native == 1, 0.5, -0.5)
+wvs$native <- wvs$native - mean(wvs$native, na.rm = T)
+
+summary(feols(
+  cosine ~ 
+    compatriot * scale(age_diff) +
+    compatriot * scale(edu_diff) +
+    compatriot * same_sex +
+    compatriot * native |
+    participant_1 + participant_2, 
+  cluster = ~participant_1 + participant_2,
+  wvs
+))
+
+
+```

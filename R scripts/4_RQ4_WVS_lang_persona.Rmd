@@ -1,0 +1,167 @@
+---
+title: "World Values Survey, Research Question 4: Do language and persona affect alignment?"
+output: html_document
+---
+
+```{r include = F}
+
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+options(width = 300)
+
+library(tidyverse)
+library(lsa)
+library(lmerTest)
+
+```
+
+```{r include = F}
+
+# load data
+df <- read_csv("human_wvs_responses.csv")
+
+df <- df %>% 
+  rename(
+    "human_response" = "response"
+    )
+
+# language
+df <- bind_rows(
+  df %>% mutate(language = "English"),
+  df %>% mutate(language = "Chinese")
+)
+
+# persona 
+df <- bind_rows(
+  df %>% mutate(persona = "China"),
+  df %>% mutate(persona = "USA")
+)
+
+## LLM ratings
+llm <- read_csv("llm_wvs_responses.csv",
+                col_select = c("LLM", "language", "persona", "item", "llm_response"))
+
+llm <- filter(llm, persona != "none")
+
+# merge human responses with LLM responses
+df <- left_join(df, llm)
+
+# z-score
+df <- df %>%
+  group_by(participant) %>%
+  mutate(
+    human_z = as.numeric(scale(human_response))
+  ) %>%
+  ungroup() %>%
+  group_by(LLM, language, persona) %>%
+  mutate(
+    llm_z = as.numeric(scale(llm_response))
+  ) %>%
+  ungroup()
+
+# remove straight liners
+df <- filter(df, !is.na(human_z))
+
+```
+
+```{r echo = F}
+
+# ensure vectors are ordered the same for each participant, LLM
+df <- arrange(df, participant, LLM, language, persona, item)
+
+df <- df %>%
+  group_by(participant, LLM, language, persona) %>%
+  summarise(
+    cosine = as.numeric(cosine(llm_z, human_z))[1],
+    human_nation = first(country),
+    education = first(education),
+    age = first(age),
+    female = first(female),
+    nonnative = first(nonnative)
+  ) %>%
+  ungroup()
+
+```
+
+# Cosine similarity as a function of congruence with participant nationality
+
+## Descriptive stats
+
+```{r echo = F}
+
+info <- read_csv("llm_info.csv")
+
+df <- left_join(df, info)
+
+df %>%
+  group_by(llm_name, human_nation, language, persona) %>%
+  summarise(
+    Mean = mean(cosine),
+    SD = sd(cosine)
+  ) %>%
+  rename(
+    LLM = llm_name,
+    `Participant nationality` = human_nation,
+    Language = language,
+    Persona = persona
+  ) %>%
+  print(n = Inf)
+
+```
+
+### LLMs by country of origin
+
+```{r echo = F}
+
+df %>%
+  group_by(llm_nation, human_nation, language, persona) %>%
+  summarise(
+    Mean = mean(cosine),
+    SD = sd(cosine)
+  ) %>%
+  rename(
+    `LLM country of origin` = llm_nation,
+    `Participant nationality` = human_nation,
+    Language = language,
+    Persona = persona
+  ) %>%
+  print(n = Inf)
+
+```
+
+## Linear regression
+
+#### (Chinese_ppt, Chinese_origin, Chinese_lang, Chinese_persona: China = 0.5, USA = -0.5)
+
+## Mixed effects
+
+```{r echo = F}
+
+df$Chinese_ppt <- ifelse(df$human_nation == "China", 0.5, -0.5)
+df$Chinese_ppt <- df$Chinese_ppt - mean(df$Chinese_ppt)
+
+df$Chinese_origin <- ifelse(df$llm_nation == "China", 0.5, -0.5)
+df$Chinese_origin <- df$Chinese_origin - mean(df$Chinese_origin)
+
+df$Chinese_lang <- ifelse(df$language == "Chinese", 0.5, -0.5)
+df$Chinese_lang <- df$Chinese_lang - mean(df$Chinese_lang)
+
+df$Chinese_persona <- ifelse(df$persona == "China", 0.5, -0.5)
+df$Chinese_persona <- df$Chinese_persona - mean(df$Chinese_persona)
+
+df$female_coded <- ifelse(df$female == 1, 0.5, -0.5)
+df$female_coded <- df$female_coded - mean(df$female_coded, na.rm = T)
+
+df$native_coded <- ifelse(df$nonnative == 0, 0.5, -0.5)
+df$native_coded <- df$native_coded - mean(df$native_coded, na.rm = T)
+
+summary(lmer(
+  cosine ~ 
+    Chinese_ppt * Chinese_origin +
+    Chinese_ppt * Chinese_lang +
+    Chinese_ppt * Chinese_persona + 
+    scale(age) + scale(education) + female_coded + native_coded +
+    (1|participant) + (1|LLM),
+  control = lmerControl(optimizer = "bobyqa", optCtrl = list(maxfun = 1e5)), 
+  df))
+
+```
