@@ -1,8 +1,6 @@
 ### Made in China, Aligned with the USA: 
 ### Chinese LLMs Express Similar Moral Values to American People
 
-This is an anonymized repository for a submission to AI and Ethics.
-
 * The **Materials** folder includes CSV files with items from the MFQ-2 and WVS, human responses to the MFQ-2 and WVS, and LLM responses to the MFQ-2 and WVS.
 
 * The **Python scripts** folder contains scripts for eliciting LLM responses to the MFQ-2 and WVS.
